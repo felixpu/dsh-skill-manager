@@ -75,8 +75,22 @@ try {
     console.log('workspace filter:', firstWorkspace, 'rows:', filtered.length)
     assert.equal(filtered.length, wsGroups[0].rows)
     assert.ok(filtered.every((w) => w === firstWorkspace))
+    // 打开详情后切换工作区：旧明细应关闭
+    await page.locator('.dskm-item').first().click()
+    await page.waitForTimeout(700)
+    assert.equal(await page.locator('.dskm-detail').count(), 1)
+    // 再次点击已选中的技能行：详情收起；再点恢复
+    await page.locator('.dskm-item[data-active="true"]').click()
+    await page.waitForTimeout(250)
+    assert.equal(await page.locator('.dskm-detail').count(), 0)
+    await page.locator('.dskm-item').first().click()
+    await page.waitForTimeout(700)
+    assert.equal(await page.locator('.dskm-detail').count(), 1)
+    console.log('row click toggles detail ok')
     await page.locator('#dskm-ws-select').selectOption('all')
-    await page.waitForTimeout(300)
+    await page.waitForTimeout(400)
+    assert.equal(await page.locator('.dskm-detail').count(), 0)
+    console.log('detail cleared on workspace switch')
 
     // 只读检查：切到系统级并点第一个技能
     await page.locator('.dskm-seg[data-level="system"]').click()
@@ -106,6 +120,21 @@ try {
     await page.waitForTimeout(300)
     assert.ok(await page.locator('.dskm-reading h1').count() > 0, 'reading mode should come back')
     console.log('mode toggle ok')
+    // 切换技能级别：详情应关闭
+    await page.locator('.dskm-seg[data-level="user"]').click()
+    await page.waitForTimeout(400)
+    assert.equal(await page.locator('.dskm-detail').count(), 0)
+    console.log('detail cleared on level switch')
+    // 搜索词把选中项过滤掉：详情也应关闭
+    await page.locator('.dskm-seg[data-level="system"]').click()
+    await page.waitForTimeout(300)
+    await page.locator('.dskm-item').first().click()
+    await page.waitForTimeout(700)
+    assert.equal(await page.locator('.dskm-detail').count(), 1)
+    await page.locator('.dskm-search').fill('zzz-no-such-skill-zzz')
+    await page.waitForTimeout(400)
+    assert.equal(await page.locator('.dskm-detail').count(), 0)
+    console.log('detail cleared when filtered out by search')
   } else {
     // 在用户级创建临时技能后走真实 UI 的启停 / 编辑 / 删除
     await page.locator('.dskm-seg[data-level="user"]').click()
@@ -123,6 +152,18 @@ try {
     await page.waitForTimeout(900)
     console.log('after disable notice:', await page.locator('.dskm-notice').last().textContent())
     console.log('after disable badge:', await page.locator('.dskm-detail-head .dskm-badge').last().textContent())
+    // 停用项沉底：清空搜索后，用户级列表里所有启用项都应排在停用项之前
+    await page.locator('.dskm-search').fill('')
+    await page.waitForTimeout(450)
+    const flags = await page.locator('.dskm-item[data-skill-level="user"]').evaluateAll((els) => els.map((el) => ({ name: el.getAttribute('data-skill-name'), disabled: el.getAttribute('data-disabled') === 'true' })))
+    const firstDisabled = flags.findIndex((f) => f.disabled)
+    assert.ok(firstDisabled > 0, 'disabled skill should not be first while enabled skills exist')
+    assert.ok(flags.slice(firstDisabled).every((f) => f.disabled), 'disabled skills should sink to bottom')
+    assert.ok(flags.some((f) => f.name === 'dsh-skill-manager-smoke-test' && f.disabled && flags.indexOf(f) >= firstDisabled))
+    console.log('disabled skill sinks to bottom ok; user rows:', flags.length, 'first disabled index:', firstDisabled)
+    const userCountText = await page.locator('.dskm-level[data-level="user"] .dskm-section-count').first().textContent()
+    assert.match(userCountText, /停用/)
+    console.log('user group count:', userCountText.trim())
     // 启用
     await page.locator('[data-action="toggle"]').click()
     await page.waitForTimeout(900)

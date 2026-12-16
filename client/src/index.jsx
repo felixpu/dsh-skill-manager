@@ -21,6 +21,7 @@ const zh = {
   workspaceFilterLabel: '工作区',
   workspaceEmpty: '该工作区暂无技能。',
   workspaceCount: '个工作区',
+  disabledCount: '停用',
   groupSystem: '系统级',
   groupUser: '用户级',
   groupProject: '项目级',
@@ -59,7 +60,7 @@ const zh = {
   deleteConfirmHint: '删除后无法恢复；目录束会连同目录一起删除。',
   saved: '已保存。',
   enabledDone: '已启用。',
-  disabledDone: '已停用。',
+  disabledDone: '已停用，已移至当前分组底部。',
   deletedDone: '已删除。',
   opFailed: '操作失败：',
   rewriteHint: '保存前会校验 YAML frontmatter，且技能名不可更改。',
@@ -91,6 +92,7 @@ const en = {
   workspaceFilterLabel: 'Workspace',
   workspaceEmpty: 'This workspace has no skills.',
   workspaceCount: 'workspaces',
+  disabledCount: 'disabled',
   groupSystem: 'System',
   groupUser: 'User',
   groupProject: 'Project',
@@ -129,7 +131,7 @@ const en = {
   deleteConfirmHint: 'This cannot be undone. A directory bundle is removed with its directory.',
   saved: 'Saved.',
   enabledDone: 'Enabled.',
-  disabledDone: 'Disabled.',
+  disabledDone: 'Disabled and moved to the bottom of its group.',
   deletedDone: 'Deleted.',
   opFailed: 'Action failed: ',
   rewriteHint: 'Saving validates the YAML frontmatter and keeps the skill name unchanged.',
@@ -486,6 +488,7 @@ function SkillManagerTab(props) {
   const [notice, setNotice] = React.useState(null)
   const [viewMode, setViewMode] = React.useState('reading')
   const alive = React.useRef(true)
+  const detailSeq = React.useRef(0)
   React.useEffect(() => () => { alive.current = false }, [])
 
   const load = React.useCallback(async () => {
@@ -503,6 +506,7 @@ function SkillManagerTab(props) {
   React.useEffect(() => { load() }, [load])
 
   const openDetail = React.useCallback(async (row) => {
+    const seq = ++detailSeq.current
     setSelected(row)
     setEditing(false)
     setConfirming(false)
@@ -511,26 +515,28 @@ function SkillManagerTab(props) {
     setDetail({ status: 'loading', data: null })
     try {
       const value = await api.detail(row.name, row.level, row.root || undefined)
-      if (!alive.current) return
+      if (!alive.current || seq !== detailSeq.current) return
       if (value.skill === null || value.skill === undefined) {
         setDetail({ status: 'error', error: '' })
       } else {
         setDetail({ status: 'ready', data: value.skill })
       }
     } catch (error) {
-      if (!alive.current) return
+      if (!alive.current || seq !== detailSeq.current) return
       setDetail({ status: 'error', error: error instanceof Error ? error.message : String(error) })
     }
   }, [api])
 
-  const closeDetail = () => {
+  // 关闭详情：递增序号让仍在途的详情请求失效，避免旧响应回填到新选择上。
+  const closeDetail = React.useCallback(() => {
+    detailSeq.current += 1
     setSelected(null)
     setDetail({ status: 'idle', data: null })
     setEditing(false)
     setConfirming(false)
     setDraft('')
     setNotice(null)
-  }
+  }, [])
 
   const counts = React.useMemo(() => {
     const base = { all: state.rows.length, system: 0, user: 0, project: 0 }
@@ -578,23 +584,37 @@ function SkillManagerTab(props) {
     const labels = new Map(state.workspaces.map((ws) => [ws.path, ws.label]))
     const out = []
     for (const level of levels) {
-      const rows = visible.filter((row) => row.level === level)
+      // 易用性：启用的技能排前，停用的沉到本分组 / 本工作区底部；同状态按名称排序。
+      const rows = visible
+        .filter((row) => row.level === level)
+        .sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name))
       if (rows.length === 0) continue
+      const disabled = rows.reduce((n, row) => n + (row.enabled ? 0 : 1), 0)
       if (level === 'project') {
         const map = new Map()
         for (const row of rows) {
           const path = row.workspace || ''
-          if (!map.has(path)) map.set(path, { path, label: labels.get(path) || workspaceName(path) || path, rows: [] })
-          map.get(path).rows.push(row)
+          if (!map.has(path)) map.set(path, { path, label: labels.get(path) || workspaceName(path) || path, rows: [], disabled: 0 })
+          const bucket = map.get(path)
+          bucket.rows.push(row)
+          if (!row.enabled) bucket.disabled += 1
         }
         const workspaces = [...map.values()].sort((a, b) => a.label.localeCompare(b.label) || a.path.localeCompare(b.path))
-        out.push({ key: 'level:' + level, level, total: rows.length, rows: null, workspaces })
+        out.push({ key: 'level:' + level, level, total: rows.length, disabled, rows: null, workspaces })
       } else {
-        out.push({ key: 'level:' + level, level, total: rows.length, rows, workspaces: null })
+        out.push({ key: 'level:' + level, level, total: rows.length, disabled, rows, workspaces: null })
       }
     }
     return out
   }, [visible, filter, state.workspaces])
+
+  // 选中的技能一旦不在当前可见列表（切换级别 / 工作区 / 搜索词后）就自动关闭详情，
+  // 避免右侧残留与当前筛选无关的旧明细。
+  React.useEffect(() => {
+    if (selected === null) return
+    const stillVisible = visible.some((row) => row.level === selected.level && row.root === selected.root && row.name === selected.name)
+    if (!stillVisible) closeDetail()
+  }, [visible, selected, closeDetail])
 
   const fail = (error) => {
     setNotice({ kind: 'err', text: t('opFailed') + (error instanceof Error ? error.message : String(error)) })
@@ -698,7 +718,7 @@ function SkillManagerTab(props) {
   const renderRow = (row) => {
     const active = selected && selected.level === row.level && selected.root === row.root && selected.name === row.name
     return (
-      <button key={rowKey(row)} type="button" role="listitem" className="dskm-item" data-active={active ? 'true' : 'false'} data-disabled={row.enabled ? 'false' : 'true'} data-skill-name={row.name} data-skill-level={row.level} data-workspace={row.workspace || ''} onClick={() => openDetail(row)}>
+      <button key={rowKey(row)} type="button" role="listitem" className="dskm-item" data-active={active ? 'true' : 'false'} data-disabled={row.enabled ? 'false' : 'true'} data-skill-name={row.name} data-skill-level={row.level} data-workspace={row.workspace || ''} onClick={() => { if (active) closeDetail(); else openDetail(row) }}>
         <span className="dskm-item-icon" aria-hidden="true">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
             <path d="M7 3.8h6.2L18 8.6v10.6a1.6 1.6 0 0 1-1.6 1.6H7a1.6 1.6 0 0 1-1.6-1.6V5.4A1.6 1.6 0 0 1 7 3.8Z" />
@@ -725,7 +745,7 @@ function SkillManagerTab(props) {
       <div className="dskm-section-head" data-sub={isSub ? 'true' : 'false'}>
         <div className="dskm-section-title-wrap">
           <h4 className="dskm-section-title dskm-ws-name">{ws.label}</h4>
-          <span className="dskm-section-count dskm-ws-count">{ws.rows.length}</span>
+          <span className="dskm-section-count dskm-ws-count">{ws.rows.length}{ws.disabled > 0 ? ' · ' + ws.disabled + ' ' + t('disabledCount') : ''}</span>
         </div>
         {ws.path ? <span className="dskm-section-meta dskm-ws-path" title={ws.path}>{ws.path}</span> : null}
       </div>
@@ -748,7 +768,7 @@ function SkillManagerTab(props) {
       <div className="dskm-toolbar">
         <div className="dskm-segs" role="tablist" aria-label={t('tab')}>
           {filterItems.map((item) => (
-            <button key={item.id} type="button" role="tab" aria-selected={filter === item.id} className="dskm-seg" data-active={filter === item.id ? 'true' : 'false'} data-level={item.id} onClick={() => setFilter(item.id)}>
+            <button key={item.id} type="button" role="tab" aria-selected={filter === item.id} className="dskm-seg" data-active={filter === item.id ? 'true' : 'false'} data-level={item.id} onClick={() => { if (filter !== item.id) { setFilter(item.id); if (selected !== null) closeDetail() } }}>
               <span>{item.label}</span>
               <span className="dskm-seg-count">{counts[item.id]}</span>
             </button>
@@ -774,7 +794,7 @@ function SkillManagerTab(props) {
       {filter === 'project' ? (
         <div className="dskm-ws-bar">
           <label className="dskm-ws-label" htmlFor="dskm-ws-select">{t('workspaceFilterLabel')}</label>
-          <select id="dskm-ws-select" className="dskm-select" value={workspaceFilter} onChange={(e) => setWorkspaceFilter(e.target.value)} aria-label={t('workspaceFilterLabel')}>
+          <select id="dskm-ws-select" className="dskm-select" value={workspaceFilter} onChange={(e) => { setWorkspaceFilter(e.target.value); if (selected !== null) closeDetail() }} aria-label={t('workspaceFilterLabel')}>
             <option value="all">{t('allWorkspaces')} ({projectWorkspaces.length})</option>
             {projectWorkspaces.map((ws) => (
               <option key={ws.path} value={ws.path}>{ws.label} ({ws.count})</option>
@@ -808,7 +828,7 @@ function SkillManagerTab(props) {
                     <div className="dskm-section-title-wrap">
                       <h4 className="dskm-section-title">{groupTitle(t, group.level)}</h4>
                       <span className="dskm-section-count">
-                        {group.level === 'project' ? group.workspaces.length + ' ' + t('workspaceCount') + ' · ' : ''}{group.total} {t('countLabel')}
+                        {group.level === 'project' ? group.workspaces.length + ' ' + t('workspaceCount') + ' · ' : ''}{group.total} {t('countLabel')}{group.disabled > 0 ? ' · ' + group.disabled + ' ' + t('disabledCount') : ''}
                       </span>
                     </div>
                   </div>

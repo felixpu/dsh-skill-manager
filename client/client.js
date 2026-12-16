@@ -1240,6 +1240,7 @@ var zh = {
   workspaceFilterLabel: "\u5DE5\u4F5C\u533A",
   workspaceEmpty: "\u8BE5\u5DE5\u4F5C\u533A\u6682\u65E0\u6280\u80FD\u3002",
   workspaceCount: "\u4E2A\u5DE5\u4F5C\u533A",
+  disabledCount: "\u505C\u7528",
   groupSystem: "\u7CFB\u7EDF\u7EA7",
   groupUser: "\u7528\u6237\u7EA7",
   groupProject: "\u9879\u76EE\u7EA7",
@@ -1278,7 +1279,7 @@ var zh = {
   deleteConfirmHint: "\u5220\u9664\u540E\u65E0\u6CD5\u6062\u590D\uFF1B\u76EE\u5F55\u675F\u4F1A\u8FDE\u540C\u76EE\u5F55\u4E00\u8D77\u5220\u9664\u3002",
   saved: "\u5DF2\u4FDD\u5B58\u3002",
   enabledDone: "\u5DF2\u542F\u7528\u3002",
-  disabledDone: "\u5DF2\u505C\u7528\u3002",
+  disabledDone: "\u5DF2\u505C\u7528\uFF0C\u5DF2\u79FB\u81F3\u5F53\u524D\u5206\u7EC4\u5E95\u90E8\u3002",
   deletedDone: "\u5DF2\u5220\u9664\u3002",
   opFailed: "\u64CD\u4F5C\u5931\u8D25\uFF1A",
   rewriteHint: "\u4FDD\u5B58\u524D\u4F1A\u6821\u9A8C YAML frontmatter\uFF0C\u4E14\u6280\u80FD\u540D\u4E0D\u53EF\u66F4\u6539\u3002",
@@ -1309,6 +1310,7 @@ var en = {
   workspaceFilterLabel: "Workspace",
   workspaceEmpty: "This workspace has no skills.",
   workspaceCount: "workspaces",
+  disabledCount: "disabled",
   groupSystem: "System",
   groupUser: "User",
   groupProject: "Project",
@@ -1347,7 +1349,7 @@ var en = {
   deleteConfirmHint: "This cannot be undone. A directory bundle is removed with its directory.",
   saved: "Saved.",
   enabledDone: "Enabled.",
-  disabledDone: "Disabled.",
+  disabledDone: "Disabled and moved to the bottom of its group.",
   deletedDone: "Deleted.",
   opFailed: "Action failed: ",
   rewriteHint: "Saving validates the YAML frontmatter and keeps the skill name unchanged.",
@@ -1674,6 +1676,7 @@ function SkillManagerTab(props) {
   const [notice, setNotice] = React.useState(null);
   const [viewMode, setViewMode] = React.useState("reading");
   const alive = React.useRef(true);
+  const detailSeq = React.useRef(0);
   React.useEffect(() => () => {
     alive.current = false;
   }, []);
@@ -1692,6 +1695,7 @@ function SkillManagerTab(props) {
     load();
   }, [load]);
   const openDetail = React.useCallback(async (row) => {
+    const seq = ++detailSeq.current;
     setSelected(row);
     setEditing(false);
     setConfirming(false);
@@ -1700,25 +1704,26 @@ function SkillManagerTab(props) {
     setDetail({ status: "loading", data: null });
     try {
       const value = await api.detail(row.name, row.level, row.root || void 0);
-      if (!alive.current) return;
+      if (!alive.current || seq !== detailSeq.current) return;
       if (value.skill === null || value.skill === void 0) {
         setDetail({ status: "error", error: "" });
       } else {
         setDetail({ status: "ready", data: value.skill });
       }
     } catch (error) {
-      if (!alive.current) return;
+      if (!alive.current || seq !== detailSeq.current) return;
       setDetail({ status: "error", error: error instanceof Error ? error.message : String(error) });
     }
   }, [api]);
-  const closeDetail = () => {
+  const closeDetail = React.useCallback(() => {
+    detailSeq.current += 1;
     setSelected(null);
     setDetail({ status: "idle", data: null });
     setEditing(false);
     setConfirming(false);
     setDraft("");
     setNotice(null);
-  };
+  }, []);
   const counts = React.useMemo(() => {
     const base = { all: state.rows.length, system: 0, user: 0, project: 0 };
     for (const row of state.rows) {
@@ -1754,23 +1759,31 @@ function SkillManagerTab(props) {
     const labels = new Map(state.workspaces.map((ws) => [ws.path, ws.label]));
     const out = [];
     for (const level of levels) {
-      const rows = visible.filter((row) => row.level === level);
+      const rows = visible.filter((row) => row.level === level).sort((a, b2) => Number(b2.enabled) - Number(a.enabled) || a.name.localeCompare(b2.name));
       if (rows.length === 0) continue;
+      const disabled = rows.reduce((n, row) => n + (row.enabled ? 0 : 1), 0);
       if (level === "project") {
         const map = /* @__PURE__ */ new Map();
         for (const row of rows) {
           const path = row.workspace || "";
-          if (!map.has(path)) map.set(path, { path, label: labels.get(path) || workspaceName(path) || path, rows: [] });
-          map.get(path).rows.push(row);
+          if (!map.has(path)) map.set(path, { path, label: labels.get(path) || workspaceName(path) || path, rows: [], disabled: 0 });
+          const bucket = map.get(path);
+          bucket.rows.push(row);
+          if (!row.enabled) bucket.disabled += 1;
         }
         const workspaces = [...map.values()].sort((a, b2) => a.label.localeCompare(b2.label) || a.path.localeCompare(b2.path));
-        out.push({ key: "level:" + level, level, total: rows.length, rows: null, workspaces });
+        out.push({ key: "level:" + level, level, total: rows.length, disabled, rows: null, workspaces });
       } else {
-        out.push({ key: "level:" + level, level, total: rows.length, rows, workspaces: null });
+        out.push({ key: "level:" + level, level, total: rows.length, disabled, rows, workspaces: null });
       }
     }
     return out;
   }, [visible, filter, state.workspaces]);
+  React.useEffect(() => {
+    if (selected === null) return;
+    const stillVisible = visible.some((row) => row.level === selected.level && row.root === selected.root && row.name === selected.name);
+    if (!stillVisible) closeDetail();
+  }, [visible, selected, closeDetail]);
   const fail = (error) => {
     setNotice({ kind: "err", text: t("opFailed") + (error instanceof Error ? error.message : String(error)) });
   };
@@ -1864,7 +1877,10 @@ function SkillManagerTab(props) {
   }, [mdSource, viewMode]);
   const renderRow = (row) => {
     const active = selected && selected.level === row.level && selected.root === row.root && selected.name === row.name;
-    return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", role: "listitem", className: "dskm-item", "data-active": active ? "true" : "false", "data-disabled": row.enabled ? "false" : "true", "data-skill-name": row.name, "data-skill-level": row.level, "data-workspace": row.workspace || "", onClick: () => openDetail(row), children: [
+    return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", role: "listitem", className: "dskm-item", "data-active": active ? "true" : "false", "data-disabled": row.enabled ? "false" : "true", "data-skill-name": row.name, "data-skill-level": row.level, "data-workspace": row.workspace || "", onClick: () => {
+      if (active) closeDetail();
+      else openDetail(row);
+    }, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dskm-item-icon", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", { width: "22", height: "22", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "1.5", strokeLinecap: "round", strokeLinejoin: "round", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M7 3.8h6.2L18 8.6v10.6a1.6 1.6 0 0 1-1.6 1.6H7a1.6 1.6 0 0 1-1.6-1.6V5.4A1.6 1.6 0 0 1 7 3.8Z" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M13 3.8v5h5" }),
@@ -1884,7 +1900,10 @@ function SkillManagerTab(props) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-section-head", "data-sub": isSub ? "true" : "false", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-section-title-wrap", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dskm-section-title dskm-ws-name", children: ws.label }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dskm-section-count dskm-ws-count", children: ws.rows.length })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dskm-section-count dskm-ws-count", children: [
+          ws.rows.length,
+          ws.disabled > 0 ? " \xB7 " + ws.disabled + " " + t("disabledCount") : ""
+        ] })
       ] }),
       ws.path ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dskm-section-meta dskm-ws-path", title: ws.path, children: ws.path }) : null
     ] }),
@@ -1894,7 +1913,12 @@ function SkillManagerTab(props) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-root", "data-dsh-skill-manager": "true", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("style", { children: STYLE }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-toolbar", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dskm-segs", role: "tablist", "aria-label": t("tab"), children: filterItems.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", role: "tab", "aria-selected": filter === item.id, className: "dskm-seg", "data-active": filter === item.id ? "true" : "false", "data-level": item.id, onClick: () => setFilter(item.id), children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dskm-segs", role: "tablist", "aria-label": t("tab"), children: filterItems.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", role: "tab", "aria-selected": filter === item.id, className: "dskm-seg", "data-active": filter === item.id ? "true" : "false", "data-level": item.id, onClick: () => {
+        if (filter !== item.id) {
+          setFilter(item.id);
+          if (selected !== null) closeDetail();
+        }
+      }, children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: item.label }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dskm-seg-count", children: counts[item.id] })
       ] }, item.id)) }),
@@ -1917,7 +1941,10 @@ function SkillManagerTab(props) {
     ] }),
     filter === "project" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-ws-bar", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { className: "dskm-ws-label", htmlFor: "dskm-ws-select", children: t("workspaceFilterLabel") }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { id: "dskm-ws-select", className: "dskm-select", value: workspaceFilter, onChange: (e) => setWorkspaceFilter(e.target.value), "aria-label": t("workspaceFilterLabel"), children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { id: "dskm-ws-select", className: "dskm-select", value: workspaceFilter, onChange: (e) => {
+        setWorkspaceFilter(e.target.value);
+        if (selected !== null) closeDetail();
+      }, "aria-label": t("workspaceFilterLabel"), children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", { value: "all", children: [
           t("allWorkspaces"),
           " (",
@@ -1944,7 +1971,8 @@ function SkillManagerTab(props) {
             group.level === "project" ? group.workspaces.length + " " + t("workspaceCount") + " \xB7 " : "",
             group.total,
             " ",
-            t("countLabel")
+            t("countLabel"),
+            group.disabled > 0 ? " \xB7 " + group.disabled + " " + t("disabledCount") : ""
           ] })
         ] }) }) : null,
         group.level === "project" ? group.workspaces.map((ws) => renderWorkspaceGroup(ws, filter === "all")) : group.rows.map(renderRow)
