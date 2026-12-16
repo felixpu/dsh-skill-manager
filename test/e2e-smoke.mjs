@@ -4,7 +4,7 @@
  * 读取 ~/.dsh/logs/dsh-web-3080.log 中最新 token，打开本机 3080 端口。
  */
 import { chromium } from '/Users/felix/git/resume-convert-desk/node_modules/playwright-core/index.mjs'
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
 
 const mutate = process.argv.includes('--mutate')
@@ -45,6 +45,22 @@ try {
   console.log('filter chips:', await page.locator('.dskm-chip').allTextContents())
   console.log('rows count:', await page.locator('.dskm-item').count())
   await page.screenshot({ path: outDir + '/skills-all.png' })
+
+  // 自动刷新：页面外新增 / 删除技能，窗口重新获得焦点后列表自动更新（不点刷新）
+  const autoDir = '/Users/felix/.dsh/skills/dsh-skill-manager-autorefresh-test'
+  try {
+    mkdirSync(autoDir, { recursive: true })
+    writeFileSync(autoDir + '/SKILL.md', '---\nname: dsh-skill-manager-autorefresh-test\ndescription: Auto refresh probe\n---\n\n# Auto refresh\n')
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.waitForFunction(() => document.querySelector('[data-skill-name="dsh-skill-manager-autorefresh-test"]') !== null, null, { timeout: 6000 })
+    console.log('auto refresh add ok: new skill appeared on focus')
+    rmSync(autoDir, { recursive: true, force: true })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.waitForFunction(() => document.querySelector('[data-skill-name="dsh-skill-manager-autorefresh-test"]') === null, null, { timeout: 6000 })
+    console.log('auto refresh remove ok: deleted skill disappeared on focus')
+  } finally {
+    if (existsSync(autoDir)) rmSync(autoDir, { recursive: true, force: true })
+  }
 
   if (!mutate) {
     // 全部视图：应按系统级 / 用户级 / 项目级分组，项目级内再按工作区分组
@@ -135,6 +151,14 @@ try {
     await page.waitForTimeout(400)
     assert.equal(await page.locator('.dskm-detail').count(), 0)
     console.log('detail cleared when filtered out by search')
+    // 空态提供「清除筛选」入口
+    assert.equal(await page.locator('[data-action="clear-filters"]').count(), 1)
+    await page.locator('[data-action="clear-filters"]').click()
+    await page.waitForTimeout(400)
+    assert.equal(await page.locator('.dskm-search').inputValue(), '')
+    assert.equal(await page.locator('.dskm-seg[data-level="all"]').getAttribute('data-active'), 'true')
+    assert.equal(await page.locator('.dskm-item').count(), 80)
+    console.log('clear filters works')
   } else {
     // 在用户级创建临时技能后走真实 UI 的启停 / 编辑 / 删除
     await page.locator('.dskm-seg[data-level="user"]').click()
@@ -174,7 +198,33 @@ try {
     await page.waitForTimeout(300)
     const ta = page.locator('[data-skill-editor="true"]')
     const original = await ta.inputValue()
-    await ta.fill(original.replace('Smoke original description', 'Smoke edited description').replace('临时 UI 冒烟技能。', '临时 UI 冒烟技能（草稿预览）。'))
+    const editedDraft = original.replace('Smoke original description', 'Smoke edited description').replace('临时 UI 冒烟技能。', '临时 UI 冒烟技能（草稿预览）。')
+    await ta.fill(editedDraft)
+    // 编辑态只保留保存 / 取消 两个动作，DOM 焦点顺序一致
+    const editActions = await page.locator('.dskm-actions-left [data-action]').evaluateAll((els) => els.map((el) => el.getAttribute('data-action')))
+    assert.deepEqual(editActions, ['save', 'cancel'])
+    console.log('edit actions order ok:', editActions.join(','))
+    // 有未保存修改时输入会过滤掉当前技能的搜索词：同样先确认，继续编辑则不改搜索词
+    await page.locator('.dskm-search').fill('zzz-nomatch')
+    await page.waitForTimeout(300)
+    assert.equal(await page.locator('[data-action="discard-changes"]').count(), 1)
+    await page.locator('[data-action="keep-editing"]').click()
+    await page.waitForTimeout(300)
+    assert.equal(await page.locator('.dskm-search').inputValue(), '')
+    assert.equal(await page.locator('[data-skill-editor="true"]').inputValue(), editedDraft)
+    console.log('keep editing preserves draft on search attempt')
+    // 有未保存修改时切换级别：弹出确认，选择「继续编辑」保留草稿与当前筛选
+    await page.locator('.dskm-seg[data-level="project"]').click()
+    await page.waitForTimeout(350)
+    assert.equal(await page.locator('[data-action="discard-changes"]').count(), 1)
+    assert.equal(await page.locator('[data-skill-editor="true"]').inputValue(), editedDraft)
+    assert.equal(await page.locator('.dskm-seg[data-level="user"]').getAttribute('data-active'), 'true')
+    console.log('draft guard shown on level switch')
+    await page.locator('[data-action="keep-editing"]').click()
+    await page.waitForTimeout(300)
+    assert.equal(await page.locator('[data-action="discard-changes"]').count(), 0)
+    assert.equal(await page.locator('[data-skill-editor="true"]').inputValue(), editedDraft)
+    console.log('keep editing preserves draft and filter')
     // 编辑中切到阅读模式：预览未保存草稿，不丢失编辑内容
     await page.locator('[data-mode-tab="reading"]').click()
     await page.waitForTimeout(300)
@@ -189,6 +239,32 @@ try {
     await page.waitForTimeout(1200)
     console.log('after save notice:', await page.locator('.dskm-notice').last().textContent())
     console.log('detail desc:', await page.locator('.dskm-detail-desc').textContent())
+
+    // 再次编辑 -> 切项目筛选 -> 确认放弃：详情关闭、筛选切换，未保存内容不落盘
+    await page.locator('[data-action="edit"]').click()
+    await page.waitForTimeout(300)
+    const ta2 = page.locator('[data-skill-editor="true"]')
+    await ta2.fill((await ta2.inputValue()) + '\nDISCARD-ME\n')
+    await page.locator('.dskm-seg[data-level="project"]').click()
+    await page.waitForTimeout(350)
+    assert.equal(await page.locator('[data-action="discard-changes"]').count(), 1)
+    await page.locator('[data-action="discard-changes"]').click()
+    await page.waitForTimeout(500)
+    assert.equal(await page.locator('.dskm-detail').count(), 0)
+    assert.equal(await page.locator('.dskm-seg[data-level="project"]').getAttribute('data-active'), 'true')
+    const onDisk = readFileSync('/Users/felix/.dsh/skills/dsh-skill-manager-smoke-test/SKILL.md', 'utf8')
+    assert.ok(!onDisk.includes('DISCARD-ME'))
+    assert.ok(onDisk.includes('Smoke edited description'))
+    console.log('discard changes works; unsaved edits not written')
+
+    // 回到用户级重新打开该技能，继续删除确认测试
+    await page.locator('.dskm-seg[data-level="user"]').click()
+    await page.waitForTimeout(350)
+    await page.locator('.dskm-search').fill('dsh-skill-manager-smoke-test')
+    await page.waitForTimeout(350)
+    await page.locator('.dskm-item[data-skill-name="dsh-skill-manager-smoke-test"]').click()
+    await page.waitForTimeout(700)
+    assert.equal(await page.locator('.dskm-detail').count(), 1)
 
     // 删除：先出现确认框，取消；再确认
     await page.locator('[data-action="delete"]').click()

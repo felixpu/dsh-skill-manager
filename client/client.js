@@ -1291,7 +1291,12 @@ var zh = {
   modeMarkdown: "Markdown",
   closeDetail: "\u5173\u95ED\u8BE6\u60C5",
   detailTitle: "\u6280\u80FD\u8BE6\u60C5",
-  readFailed: "\u65E0\u6CD5\u89E3\u6790 Markdown\uFF0C\u5DF2\u663E\u793A\u539F\u6587\u3002"
+  readFailed: "\u65E0\u6CD5\u89E3\u6790 Markdown\uFF0C\u5DF2\u663E\u793A\u539F\u6587\u3002",
+  clearFilters: "\u6E05\u9664\u7B5B\u9009",
+  discardTitle: "\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539",
+  discardBody: "\u5F53\u524D\u6280\u80FD\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539\uFF0C\u7EE7\u7EED\u64CD\u4F5C\u5C06\u4E22\u5F03\u8FD9\u4E9B\u4FEE\u6539\u3002",
+  discardConfirm: "\u653E\u5F03\u4FEE\u6539\u5E76\u7EE7\u7EED",
+  discardCancel: "\u7EE7\u7EED\u7F16\u8F91"
 };
 var en = {
   tab: "Skills",
@@ -1361,7 +1366,12 @@ var en = {
   modeMarkdown: "Markdown",
   closeDetail: "Close details",
   detailTitle: "Skill details",
-  readFailed: "Markdown could not be parsed; showing the source instead."
+  readFailed: "Markdown could not be parsed; showing the source instead.",
+  clearFilters: "Clear filters",
+  discardTitle: "Unsaved changes",
+  discardBody: "This skill has unsaved changes. Continuing will discard them.",
+  discardConfirm: "Discard and continue",
+  discardCancel: "Keep editing"
 };
 var identityCodec = (symbol) => ({ mode: "strict", typeSymbol: symbol, create: () => ({ parse: (v2) => v2 }) });
 var c = (symbol) => identityCodec("dsh-skill-manager#" + symbol);
@@ -1565,6 +1575,12 @@ function workspaceName(path) {
 function rowKey(row) {
   return row.level + "\0" + row.root + "\0" + row.name;
 }
+function rowMatchesQuery(row, rawQuery) {
+  const q2 = String(rawQuery || "").trim().toLowerCase();
+  if (q2 === "") return true;
+  const haystack = [row.name, row.description, row.whenToUse || "", row.workspace ? workspaceName(row.workspace) : "", row.workspace || ""].join(" ").toLowerCase();
+  return haystack.includes(q2);
+}
 function stripFrontmatter(raw) {
   const text = String(raw || "").replace(/\r\n?/g, "\n");
   if (!text.startsWith("---")) return text;
@@ -1675,27 +1691,52 @@ function SkillManagerTab(props) {
   const [confirming, setConfirming] = React.useState(false);
   const [notice, setNotice] = React.useState(null);
   const [viewMode, setViewMode] = React.useState("reading");
+  const [pendingDiscard, setPendingDiscard] = React.useState(null);
   const alive = React.useRef(true);
   const detailSeq = React.useRef(0);
+  const busyStateRef = React.useRef({ editing: false, busy: false, confirming: false, pending: false });
+  busyStateRef.current = { editing, busy, confirming, pending: pendingDiscard !== null };
   React.useEffect(() => () => {
     alive.current = false;
   }, []);
-  const load = React.useCallback(async () => {
-    setState((s) => ({ ...s, status: "loading" }));
+  const load = React.useCallback(async (options = {}) => {
+    const silent = options && options.silent === true;
+    if (!silent) setState((s) => ({ ...s, status: "loading" }));
     try {
       const value = await api.list();
       if (!alive.current) return;
       setState({ status: "ready", rows: Array.isArray(value.skills) ? value.skills : [], workspaces: Array.isArray(value.workspaces) ? value.workspaces : [] });
     } catch (error) {
-      if (!alive.current) return;
+      if (!alive.current || silent) return;
       setState((s) => ({ ...s, status: "error", error: error instanceof Error ? error.message : String(error) }));
     }
   }, [api]);
   React.useEffect(() => {
     load();
   }, [load]);
+  React.useEffect(() => {
+    const refreshIfIdle = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      const flags = busyStateRef.current;
+      if (flags.editing || flags.busy || flags.confirming || flags.pending) return;
+      void load({ silent: true });
+    };
+    const onFocus = () => refreshIfIdle();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshIfIdle();
+    };
+    const timer = setInterval(refreshIfIdle, 2e4);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [load]);
   const openDetail = React.useCallback(async (row) => {
     const seq = ++detailSeq.current;
+    setPendingDiscard(null);
     setSelected(row);
     setEditing(false);
     setConfirming(false);
@@ -1718,6 +1759,7 @@ function SkillManagerTab(props) {
   const closeDetail = React.useCallback(() => {
     detailSeq.current += 1;
     setSelected(null);
+    setPendingDiscard(null);
     setDetail({ status: "idle", data: null });
     setEditing(false);
     setConfirming(false);
@@ -1734,13 +1776,10 @@ function SkillManagerTab(props) {
     return base;
   }, [state.rows]);
   const visible = React.useMemo(() => {
-    const q2 = query.trim().toLowerCase();
     return state.rows.filter((row) => {
       if (filter !== "all" && row.level !== filter) return false;
       if (filter === "project" && workspaceFilter !== "all" && row.workspace !== workspaceFilter) return false;
-      if (q2 === "") return true;
-      const haystack = [row.name, row.description, row.whenToUse || "", row.workspace ? workspaceName(row.workspace) : "", row.workspace || ""].join(" ").toLowerCase();
-      return haystack.includes(q2);
+      return rowMatchesQuery(row, query);
     });
   }, [state.rows, filter, workspaceFilter, query]);
   const projectWorkspaces = React.useMemo(() => {
@@ -1782,8 +1821,11 @@ function SkillManagerTab(props) {
   React.useEffect(() => {
     if (selected === null) return;
     const stillVisible = visible.some((row) => row.level === selected.level && row.root === selected.root && row.name === selected.name);
-    if (!stillVisible) closeDetail();
-  }, [visible, selected, closeDetail]);
+    if (stillVisible) return;
+    const dirty = editing && detail.status === "ready" && detail.data !== null && draft !== detail.data.content;
+    if (dirty) setPendingDiscard({ action: closeDetail });
+    else closeDetail();
+  }, [visible, selected, closeDetail, editing, draft, detail]);
   const fail = (error) => {
     setNotice({ kind: "err", text: t("opFailed") + (error instanceof Error ? error.message : String(error)) });
   };
@@ -1808,10 +1850,12 @@ function SkillManagerTab(props) {
     setDraft(detail.data.content);
     setEditing(true);
     setConfirming(false);
+    setPendingDiscard(null);
     setNotice(null);
     setViewMode("markdown");
   };
   const cancelEdit = () => {
+    setPendingDiscard(null);
     setEditing(false);
     setDraft("");
   };
@@ -1828,6 +1872,7 @@ function SkillManagerTab(props) {
         setState({ status: "ready", rows: rowsValue.skills, workspaces: Array.isArray(rowsValue.workspaces) ? rowsValue.workspaces : state.workspaces });
       }
       if (fresh.skill) setDetail({ status: "ready", data: fresh.skill });
+      setPendingDiscard(null);
       setEditing(false);
       setDraft("");
       setViewMode("reading");
@@ -1875,11 +1920,37 @@ function SkillManagerTab(props) {
       return { ok: false, tokens: null };
     }
   }, [mdSource, viewMode]);
+  const isDirty = editing && detailData !== null && detailData.level !== "system" && draft !== detailData.content;
+  const guardUnsaved = (action) => {
+    if (!isDirty) {
+      action();
+      return;
+    }
+    setPendingDiscard({ action });
+  };
+  const confirmDiscard = () => {
+    const pending = pendingDiscard;
+    setPendingDiscard(null);
+    if (!pending) return;
+    setEditing(false);
+    setDraft("");
+    pending.action();
+  };
+  const cancelDiscard = () => setPendingDiscard(null);
+  React.useEffect(() => {
+    if (!isDirty) return void 0;
+    const handler = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [isDirty]);
   const renderRow = (row) => {
     const active = selected && selected.level === row.level && selected.root === row.root && selected.name === row.name;
     return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", role: "listitem", className: "dskm-item", "data-active": active ? "true" : "false", "data-disabled": row.enabled ? "false" : "true", "data-skill-name": row.name, "data-skill-level": row.level, "data-workspace": row.workspace || "", onClick: () => {
-      if (active) closeDetail();
-      else openDetail(row);
+      if (active) guardUnsaved(closeDetail);
+      else guardUnsaved(() => openDetail(row));
     }, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dskm-item-icon", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", { width: "22", height: "22", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "1.5", strokeLinecap: "round", strokeLinejoin: "round", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M7 3.8h6.2L18 8.6v10.6a1.6 1.6 0 0 1-1.6 1.6H7a1.6 1.6 0 0 1-1.6-1.6V5.4A1.6 1.6 0 0 1 7 3.8Z" }),
@@ -1914,10 +1985,11 @@ function SkillManagerTab(props) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("style", { children: STYLE }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-toolbar", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dskm-segs", role: "tablist", "aria-label": t("tab"), children: filterItems.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", role: "tab", "aria-selected": filter === item.id, className: "dskm-seg", "data-active": filter === item.id ? "true" : "false", "data-level": item.id, onClick: () => {
-        if (filter !== item.id) {
+        if (filter === item.id) return;
+        guardUnsaved(() => {
           setFilter(item.id);
           if (selected !== null) closeDetail();
-        }
+        });
       }, children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: item.label }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dskm-seg-count", children: counts[item.id] })
@@ -1928,7 +2000,14 @@ function SkillManagerTab(props) {
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { cx: "7", cy: "7", r: "4.4", stroke: "currentColor", strokeWidth: "1.4" }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "m10.4 10.4 3.1 3.1", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round" })
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { className: "dskm-search", type: "search", value: query, placeholder: t("searchPlaceholder"), onChange: (e) => setQuery(e.target.value), "aria-label": t("searchPlaceholder") })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { className: "dskm-search", type: "search", value: query, placeholder: t("searchPlaceholder"), onChange: (e) => {
+            const next = e.target.value;
+            if (selected !== null && !rowMatchesQuery(selected, next)) guardUnsaved(() => {
+              setQuery(next);
+              closeDetail();
+            });
+            else setQuery(next);
+          }, "aria-label": t("searchPlaceholder") })
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "dskm-btn", onClick: () => {
           setNotice(null);
@@ -1942,8 +2021,11 @@ function SkillManagerTab(props) {
     filter === "project" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-ws-bar", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { className: "dskm-ws-label", htmlFor: "dskm-ws-select", children: t("workspaceFilterLabel") }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { id: "dskm-ws-select", className: "dskm-select", value: workspaceFilter, onChange: (e) => {
-        setWorkspaceFilter(e.target.value);
-        if (selected !== null) closeDetail();
+        const value = e.target.value;
+        guardUnsaved(() => {
+          setWorkspaceFilter(value);
+          if (selected !== null) closeDetail();
+        });
       }, "aria-label": t("workspaceFilterLabel"), children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", { value: "all", children: [
           t("allWorkspaces"),
@@ -1964,7 +2046,14 @@ function SkillManagerTab(props) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { children: t("loadFailed") }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { marginTop: 10 }, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-btn", onClick: () => load(), children: t("retry") }) })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-body", "data-detail": selected ? "open" : "closed", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dskm-list", role: "list", children: visible.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dskm-empty", children: state.rows.length === 0 ? t("empty") : filter === "project" && workspaceFilter !== "all" ? t("workspaceEmpty") : t("emptyFilter") }) : groups.map((group) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dskm-level dskm-section", "data-level": group.level, "data-sub": filter === "all" && group.level === "project" ? "true" : "false", role: "group", "aria-label": groupTitle(t, group.level), children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dskm-list", role: "list", children: visible.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-empty", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { children: state.rows.length === 0 ? t("empty") : filter === "project" && workspaceFilter !== "all" ? t("workspaceEmpty") : t("emptyFilter") }),
+        state.rows.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { marginTop: 10 }, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-btn dskm-btn-sm", "data-action": "clear-filters", onClick: () => {
+          setQuery("");
+          setFilter("all");
+          setWorkspaceFilter("all");
+        }, children: t("clearFilters") }) }) : null
+      ] }) : groups.map((group) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dskm-level dskm-section", "data-level": group.level, "data-sub": filter === "all" && group.level === "project" ? "true" : "false", role: "group", "aria-label": groupTitle(t, group.level), children: [
         filter !== "project" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dskm-section-head", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-section-title-wrap", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dskm-section-title", children: groupTitle(t, group.level) }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dskm-section-count", children: [
@@ -1991,8 +2080,15 @@ function SkillManagerTab(props) {
             ] }),
             detailData.description ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dskm-detail-desc", children: detailData.description }) : null
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-icon-btn", "aria-label": t("closeDetail"), title: t("closeDetail"), onClick: closeDetail, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { width: "16", height: "16", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "m4 4 8 8M12 4l-8 8", stroke: "currentColor", strokeWidth: "1.5", strokeLinecap: "round" }) }) })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-icon-btn", "aria-label": t("closeDetail"), title: t("closeDetail"), onClick: () => guardUnsaved(closeDetail), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { width: "16", height: "16", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "m4 4 8 8M12 4l-8 8", stroke: "currentColor", strokeWidth: "1.5", strokeLinecap: "round" }) }) })
         ] }),
+        pendingDiscard ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-confirm", role: "alertdialog", "aria-label": t("discardTitle"), children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dskm-confirm-text", children: t("discardBody") }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-confirm-actions", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-btn dskm-btn-sm dskm-btn-danger", "data-action": "discard-changes", onClick: confirmDiscard, children: t("discardConfirm") }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-btn dskm-btn-sm", "data-action": "keep-editing", onClick: cancelDiscard, autoFocus: true, children: t("discardCancel") })
+          ] })
+        ] }) : null,
         !detailData.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dskm-notice", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("disabledBanner") }) }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-meta", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-meta-row", children: [
@@ -2013,12 +2109,13 @@ function SkillManagerTab(props) {
           ] })
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-actions", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dskm-actions-left", children: detailData.readOnly ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dskm-actions-left", children: detailData.readOnly ? null : editing ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-btn dskm-btn-sm dskm-btn-primary", "data-action": "save", disabled: busy, onClick: doSave, children: busy ? t("saving") : t("save") }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-btn dskm-btn-sm", "data-action": "cancel", disabled: busy, onClick: cancelEdit, children: t("cancel") })
+          ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-btn dskm-btn-sm", "data-action": "toggle", disabled: busy, onClick: doToggle, children: detailData.enabled ? t("disable") : t("enable") }),
-            !editing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-btn dskm-btn-sm", "data-action": "edit", disabled: busy, onClick: startEdit, children: t("edit") }) : null,
-            editing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-btn dskm-btn-sm dskm-btn-primary", "data-action": "save", disabled: busy, onClick: doSave, children: busy ? t("saving") : t("save") }) : null,
-            editing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-btn dskm-btn-sm", "data-action": "cancel", disabled: busy, onClick: cancelEdit, children: t("cancel") }) : null,
-            !editing && !confirming ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-btn dskm-btn-sm dskm-btn-danger", "data-action": "delete", disabled: busy, onClick: () => {
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-btn dskm-btn-sm", "data-action": "edit", disabled: busy, onClick: startEdit, children: t("edit") }),
+            !confirming ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dskm-btn dskm-btn-sm dskm-btn-danger", "data-action": "delete", disabled: busy, onClick: () => {
               setConfirming(true);
               setNotice(null);
             }, children: t("delete") }) : null
@@ -2045,7 +2142,7 @@ function SkillManagerTab(props) {
         viewMode === "reading" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dskm-reading", "data-mode": "reading", children: [
           mdResult && mdResult.ok ? renderBlocks(mdResult.tokens, "md") : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "dskm-pre", children: mdSource }),
           !mdSource.trim() ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dskm-empty", children: t("detailEmpty") }) : null
-        ] }) : editing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("textarea", { className: "dskm-editor", "data-skill-editor": "true", "aria-label": t("edit") + " " + detailData.name, value: draft, spellCheck: false, onChange: (e) => setDraft(e.target.value) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "dskm-pre", "data-mode": "markdown", children: detailData.content || t("detailEmpty") })
+        ] }) : editing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("textarea", { className: "dskm-editor", "data-skill-editor": "true", "aria-label": t("edit") + " " + detailData.name, value: draft, spellCheck: false, autoFocus: true, onChange: (e) => setDraft(e.target.value) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "dskm-pre", "data-mode": "markdown", children: detailData.content || t("detailEmpty") })
       ] }) }) : null
     ] })
   ] });

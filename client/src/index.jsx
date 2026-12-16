@@ -73,6 +73,11 @@ const zh = {
   closeDetail: '关闭详情',
   detailTitle: '技能详情',
   readFailed: '无法解析 Markdown，已显示原文。',
+  clearFilters: '清除筛选',
+  discardTitle: '有未保存的修改',
+  discardBody: '当前技能有未保存的修改，继续操作将丢弃这些修改。',
+  discardConfirm: '放弃修改并继续',
+  discardCancel: '继续编辑',
 }
 
 const en = {
@@ -144,6 +149,11 @@ const en = {
   closeDetail: 'Close details',
   detailTitle: 'Skill details',
   readFailed: 'Markdown could not be parsed; showing the source instead.',
+  clearFilters: 'Clear filters',
+  discardTitle: 'Unsaved changes',
+  discardBody: 'This skill has unsaved changes. Continuing will discard them.',
+  discardConfirm: 'Discard and continue',
+  discardCancel: 'Keep editing',
 }
 
 const identityCodec = (symbol) => ({ mode: 'strict', typeSymbol: symbol, create: () => ({ parse: (v) => v }) })
@@ -356,6 +366,13 @@ function rowKey(row) {
   return row.level + '\u0000' + row.root + '\u0000' + row.name
 }
 
+function rowMatchesQuery(row, rawQuery) {
+  const q = String(rawQuery || '').trim().toLowerCase()
+  if (q === '') return true
+  const haystack = [row.name, row.description, row.whenToUse || '', row.workspace ? workspaceName(row.workspace) : '', row.workspace || ''].join(' ').toLowerCase()
+  return haystack.includes(q)
+}
+
 function stripFrontmatter(raw) {
   const text = String(raw || '').replace(/\r\n?/g, '\n')
   if (!text.startsWith('---')) return text
@@ -487,26 +504,52 @@ function SkillManagerTab(props) {
   const [confirming, setConfirming] = React.useState(false)
   const [notice, setNotice] = React.useState(null)
   const [viewMode, setViewMode] = React.useState('reading')
+  const [pendingDiscard, setPendingDiscard] = React.useState(null)
   const alive = React.useRef(true)
   const detailSeq = React.useRef(0)
+  const busyStateRef = React.useRef({ editing: false, busy: false, confirming: false, pending: false })
+  busyStateRef.current = { editing, busy, confirming, pending: pendingDiscard !== null }
   React.useEffect(() => () => { alive.current = false }, [])
 
-  const load = React.useCallback(async () => {
-    setState((s) => ({ ...s, status: 'loading' }))
+  const load = React.useCallback(async (options = {}) => {
+    const silent = options && options.silent === true
+    if (!silent) setState((s) => ({ ...s, status: 'loading' }))
     try {
       const value = await api.list()
       if (!alive.current) return
       setState({ status: 'ready', rows: Array.isArray(value.skills) ? value.skills : [], workspaces: Array.isArray(value.workspaces) ? value.workspaces : [] })
     } catch (error) {
-      if (!alive.current) return
+      if (!alive.current || silent) return
       setState((s) => ({ ...s, status: 'error', error: error instanceof Error ? error.message : String(error) }))
     }
   }, [api])
 
   React.useEffect(() => { load() }, [load])
 
+  // 自动刷新：页面重新获得焦点 / 回到可见时，以及每 20 秒一次的兜底轮询。
+  // 编辑、操作进行中或有待确认的放弃草稿提示时跳过，避免打断输入与误丢草稿。
+  React.useEffect(() => {
+    const refreshIfIdle = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      const flags = busyStateRef.current
+      if (flags.editing || flags.busy || flags.confirming || flags.pending) return
+      void load({ silent: true })
+    }
+    const onFocus = () => refreshIfIdle()
+    const onVisibility = () => { if (document.visibilityState === 'visible') refreshIfIdle() }
+    const timer = setInterval(refreshIfIdle, 20000)
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [load])
+
   const openDetail = React.useCallback(async (row) => {
     const seq = ++detailSeq.current
+    setPendingDiscard(null)
     setSelected(row)
     setEditing(false)
     setConfirming(false)
@@ -531,6 +574,7 @@ function SkillManagerTab(props) {
   const closeDetail = React.useCallback(() => {
     detailSeq.current += 1
     setSelected(null)
+    setPendingDiscard(null)
     setDetail({ status: 'idle', data: null })
     setEditing(false)
     setConfirming(false)
@@ -549,13 +593,10 @@ function SkillManagerTab(props) {
   }, [state.rows])
 
   const visible = React.useMemo(() => {
-    const q = query.trim().toLowerCase()
     return state.rows.filter((row) => {
       if (filter !== 'all' && row.level !== filter) return false
       if (filter === 'project' && workspaceFilter !== 'all' && row.workspace !== workspaceFilter) return false
-      if (q === '') return true
-      const haystack = [row.name, row.description, row.whenToUse || '', row.workspace ? workspaceName(row.workspace) : '', row.workspace || ''].join(' ').toLowerCase()
-      return haystack.includes(q)
+      return rowMatchesQuery(row, query)
     })
   }, [state.rows, filter, workspaceFilter, query])
 
@@ -609,12 +650,15 @@ function SkillManagerTab(props) {
   }, [visible, filter, state.workspaces])
 
   // 选中的技能一旦不在当前可见列表（切换级别 / 工作区 / 搜索词后）就自动关闭详情，
-  // 避免右侧残留与当前筛选无关的旧明细。
+  // 避免右侧残留与当前筛选无关的旧明细；若正在编辑且有未保存改动，则改为提示确认。
   React.useEffect(() => {
     if (selected === null) return
     const stillVisible = visible.some((row) => row.level === selected.level && row.root === selected.root && row.name === selected.name)
-    if (!stillVisible) closeDetail()
-  }, [visible, selected, closeDetail])
+    if (stillVisible) return
+    const dirty = editing && detail.status === 'ready' && detail.data !== null && draft !== detail.data.content
+    if (dirty) setPendingDiscard({ action: closeDetail })
+    else closeDetail()
+  }, [visible, selected, closeDetail, editing, draft, detail])
 
   const fail = (error) => {
     setNotice({ kind: 'err', text: t('opFailed') + (error instanceof Error ? error.message : String(error)) })
@@ -642,11 +686,13 @@ function SkillManagerTab(props) {
     setDraft(detail.data.content)
     setEditing(true)
     setConfirming(false)
+    setPendingDiscard(null)
     setNotice(null)
     setViewMode('markdown')
   }
 
   const cancelEdit = () => {
+    setPendingDiscard(null)
     setEditing(false)
     setDraft('')
   }
@@ -664,6 +710,7 @@ function SkillManagerTab(props) {
         setState({ status: 'ready', rows: rowsValue.skills, workspaces: Array.isArray(rowsValue.workspaces) ? rowsValue.workspaces : state.workspaces })
       }
       if (fresh.skill) setDetail({ status: 'ready', data: fresh.skill })
+      setPendingDiscard(null)
       setEditing(false)
       setDraft('')
       setViewMode('reading')
@@ -715,10 +762,43 @@ function SkillManagerTab(props) {
     }
   }, [mdSource, viewMode])
 
+  const isDirty = editing && detailData !== null && detailData.level !== 'system' && draft !== detailData.content
+
+  // 有未保存修改时拦截会丢弃草稿的导航 / 关闭操作，由用户确认后再继续。
+  const guardUnsaved = (action) => {
+    if (!isDirty) {
+      action()
+      return
+    }
+    setPendingDiscard({ action })
+  }
+
+  const confirmDiscard = () => {
+    const pending = pendingDiscard
+    setPendingDiscard(null)
+    if (!pending) return
+    setEditing(false)
+    setDraft('')
+    pending.action()
+  }
+
+  const cancelDiscard = () => setPendingDiscard(null)
+
+  // 编辑草稿存在时，关闭浏览器标签 / 刷新前由浏览器弹出离开确认。
+  React.useEffect(() => {
+    if (!isDirty) return undefined
+    const handler = (event) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [isDirty])
+
   const renderRow = (row) => {
     const active = selected && selected.level === row.level && selected.root === row.root && selected.name === row.name
     return (
-      <button key={rowKey(row)} type="button" role="listitem" className="dskm-item" data-active={active ? 'true' : 'false'} data-disabled={row.enabled ? 'false' : 'true'} data-skill-name={row.name} data-skill-level={row.level} data-workspace={row.workspace || ''} onClick={() => { if (active) closeDetail(); else openDetail(row) }}>
+      <button key={rowKey(row)} type="button" role="listitem" className="dskm-item" data-active={active ? 'true' : 'false'} data-disabled={row.enabled ? 'false' : 'true'} data-skill-name={row.name} data-skill-level={row.level} data-workspace={row.workspace || ''} onClick={() => { if (active) guardUnsaved(closeDetail); else guardUnsaved(() => openDetail(row)) }}>
         <span className="dskm-item-icon" aria-hidden="true">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
             <path d="M7 3.8h6.2L18 8.6v10.6a1.6 1.6 0 0 1-1.6 1.6H7a1.6 1.6 0 0 1-1.6-1.6V5.4A1.6 1.6 0 0 1 7 3.8Z" />
@@ -768,7 +848,7 @@ function SkillManagerTab(props) {
       <div className="dskm-toolbar">
         <div className="dskm-segs" role="tablist" aria-label={t('tab')}>
           {filterItems.map((item) => (
-            <button key={item.id} type="button" role="tab" aria-selected={filter === item.id} className="dskm-seg" data-active={filter === item.id ? 'true' : 'false'} data-level={item.id} onClick={() => { if (filter !== item.id) { setFilter(item.id); if (selected !== null) closeDetail() } }}>
+            <button key={item.id} type="button" role="tab" aria-selected={filter === item.id} className="dskm-seg" data-active={filter === item.id ? 'true' : 'false'} data-level={item.id} onClick={() => { if (filter === item.id) return; guardUnsaved(() => { setFilter(item.id); if (selected !== null) closeDetail() }) }}>
               <span>{item.label}</span>
               <span className="dskm-seg-count">{counts[item.id]}</span>
             </button>
@@ -780,7 +860,7 @@ function SkillManagerTab(props) {
               <circle cx="7" cy="7" r="4.4" stroke="currentColor" strokeWidth="1.4" />
               <path d="m10.4 10.4 3.1 3.1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
             </svg>
-            <input className="dskm-search" type="search" value={query} placeholder={t('searchPlaceholder')} onChange={(e) => setQuery(e.target.value)} aria-label={t('searchPlaceholder')} />
+            <input className="dskm-search" type="search" value={query} placeholder={t('searchPlaceholder')} onChange={(e) => { const next = e.target.value; if (selected !== null && !rowMatchesQuery(selected, next)) guardUnsaved(() => { setQuery(next); closeDetail() }); else setQuery(next) }} aria-label={t('searchPlaceholder')} />
           </div>
           <button type="button" className="dskm-btn" onClick={() => { setNotice(null); load() }} disabled={state.status === 'loading'}>
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -794,7 +874,7 @@ function SkillManagerTab(props) {
       {filter === 'project' ? (
         <div className="dskm-ws-bar">
           <label className="dskm-ws-label" htmlFor="dskm-ws-select">{t('workspaceFilterLabel')}</label>
-          <select id="dskm-ws-select" className="dskm-select" value={workspaceFilter} onChange={(e) => { setWorkspaceFilter(e.target.value); if (selected !== null) closeDetail() }} aria-label={t('workspaceFilterLabel')}>
+          <select id="dskm-ws-select" className="dskm-select" value={workspaceFilter} onChange={(e) => { const value = e.target.value; guardUnsaved(() => { setWorkspaceFilter(value); if (selected !== null) closeDetail() }) }} aria-label={t('workspaceFilterLabel')}>
             <option value="all">{t('allWorkspaces')} ({projectWorkspaces.length})</option>
             {projectWorkspaces.map((ws) => (
               <option key={ws.path} value={ws.path}>{ws.label} ({ws.count})</option>
@@ -820,7 +900,14 @@ function SkillManagerTab(props) {
         <div className="dskm-body" data-detail={selected ? 'open' : 'closed'}>
           <div className="dskm-list" role="list">
             {visible.length === 0 ? (
-              <div className="dskm-empty">{state.rows.length === 0 ? t('empty') : filter === 'project' && workspaceFilter !== 'all' ? t('workspaceEmpty') : t('emptyFilter')}</div>
+              <div className="dskm-empty">
+                <div>{state.rows.length === 0 ? t('empty') : filter === 'project' && workspaceFilter !== 'all' ? t('workspaceEmpty') : t('emptyFilter')}</div>
+                {state.rows.length > 0 ? (
+                  <div style={{ marginTop: 10 }}>
+                    <button type="button" className="dskm-btn dskm-btn-sm" data-action="clear-filters" onClick={() => { setQuery(''); setFilter('all'); setWorkspaceFilter('all') }}>{t('clearFilters')}</button>
+                  </div>
+                ) : null}
+              </div>
             ) : groups.map((group) => (
               <section key={group.key} className="dskm-level dskm-section" data-level={group.level} data-sub={filter === 'all' && group.level === 'project' ? 'true' : 'false'} role="group" aria-label={groupTitle(t, group.level)}>
                 {filter !== 'project' ? (
@@ -858,12 +945,22 @@ function SkillManagerTab(props) {
                       </div>
                       {detailData.description ? <p className="dskm-detail-desc">{detailData.description}</p> : null}
                     </div>
-                    <button type="button" className="dskm-icon-btn" aria-label={t('closeDetail')} title={t('closeDetail')} onClick={closeDetail}>
+                    <button type="button" className="dskm-icon-btn" aria-label={t('closeDetail')} title={t('closeDetail')} onClick={() => guardUnsaved(closeDetail)}>
                       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                         <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
                       </svg>
                     </button>
                   </div>
+
+                  {pendingDiscard ? (
+                    <div className="dskm-confirm" role="alertdialog" aria-label={t('discardTitle')}>
+                      <div className="dskm-confirm-text">{t('discardBody')}</div>
+                      <div className="dskm-confirm-actions">
+                        <button type="button" className="dskm-btn dskm-btn-sm dskm-btn-danger" data-action="discard-changes" onClick={confirmDiscard}>{t('discardConfirm')}</button>
+                        <button type="button" className="dskm-btn dskm-btn-sm" data-action="keep-editing" onClick={cancelDiscard} autoFocus>{t('discardCancel')}</button>
+                      </div>
+                    </div>
+                  ) : null}
 
                   {!detailData.enabled ? <div className="dskm-notice"><span>{t('disabledBanner')}</span></div> : null}
 
@@ -886,13 +983,16 @@ function SkillManagerTab(props) {
 
                   <div className="dskm-actions">
                     <div className="dskm-actions-left">
-                      {detailData.readOnly ? null : (
+                      {detailData.readOnly ? null : editing ? (
+                        <>
+                          <button type="button" className="dskm-btn dskm-btn-sm dskm-btn-primary" data-action="save" disabled={busy} onClick={doSave}>{busy ? t('saving') : t('save')}</button>
+                          <button type="button" className="dskm-btn dskm-btn-sm" data-action="cancel" disabled={busy} onClick={cancelEdit}>{t('cancel')}</button>
+                        </>
+                      ) : (
                         <>
                           <button type="button" className="dskm-btn dskm-btn-sm" data-action="toggle" disabled={busy} onClick={doToggle}>{detailData.enabled ? t('disable') : t('enable')}</button>
-                          {!editing ? <button type="button" className="dskm-btn dskm-btn-sm" data-action="edit" disabled={busy} onClick={startEdit}>{t('edit')}</button> : null}
-                          {editing ? <button type="button" className="dskm-btn dskm-btn-sm dskm-btn-primary" data-action="save" disabled={busy} onClick={doSave}>{busy ? t('saving') : t('save')}</button> : null}
-                          {editing ? <button type="button" className="dskm-btn dskm-btn-sm" data-action="cancel" disabled={busy} onClick={cancelEdit}>{t('cancel')}</button> : null}
-                          {!editing && !confirming ? <button type="button" className="dskm-btn dskm-btn-sm dskm-btn-danger" data-action="delete" disabled={busy} onClick={() => { setConfirming(true); setNotice(null) }}>{t('delete')}</button> : null}
+                          <button type="button" className="dskm-btn dskm-btn-sm" data-action="edit" disabled={busy} onClick={startEdit}>{t('edit')}</button>
+                          {!confirming ? <button type="button" className="dskm-btn dskm-btn-sm dskm-btn-danger" data-action="delete" disabled={busy} onClick={() => { setConfirming(true); setNotice(null) }}>{t('delete')}</button> : null}
                         </>
                       )}
                     </div>
@@ -921,7 +1021,7 @@ function SkillManagerTab(props) {
                       {!mdSource.trim() ? <div className="dskm-empty">{t('detailEmpty')}</div> : null}
                     </div>
                   ) : editing ? (
-                    <textarea className="dskm-editor" data-skill-editor="true" aria-label={t('edit') + ' ' + detailData.name} value={draft} spellCheck={false} onChange={(e) => setDraft(e.target.value)} />
+                    <textarea className="dskm-editor" data-skill-editor="true" aria-label={t('edit') + ' ' + detailData.name} value={draft} spellCheck={false} autoFocus onChange={(e) => setDraft(e.target.value)} />
                   ) : (
                     <pre className="dskm-pre" data-mode="markdown">{detailData.content || t('detailEmpty')}</pre>
                   )}
