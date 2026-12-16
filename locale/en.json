@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Skill manager",
+    "description": "View skills by system, user, and project level in the Plugins page. Enable, disable, edit, and delete user and project skills; system skills stay read-only.",
+    "detail": "docs/DETAIL.md"
+  }
+}

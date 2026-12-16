@@ -1,0 +1,71 @@
+{
+  "name": "@sometin/dsh-skill-manager",
+  "version": "0.1.0",
+  "description": "在 DSH 插件页新增「技能」标签：按系统 / 用户 / 项目（项目内按工作区分组）查看技能；支持阅读 / Markdown 双模式、启停、编辑与删除（系统级只读）。",
+  "icon": "icon.svg",
+  "type": "module",
+  "main": "lib/index.js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/felixpu/dsh-skill-manager.git"
+  },
+  "homepage": "https://github.com/felixpu/dsh-skill-manager#readme",
+  "bugs": {
+    "url": "https://github.com/felixpu/dsh-skill-manager/issues"
+  },
+  "author": "felixpu",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./client/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "client",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale",
+    "docs",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "skill",
+    "skills",
+    "manager"
+  ],
+  "license": "MIT",
+  "dependencies": {},
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node test/host.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.2",
+    "marked": "^17.0.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.4.3"
+  }
+}

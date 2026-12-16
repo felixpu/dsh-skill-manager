@@ -1,0 +1,5 @@
+# dsh-skill-manager bundle patch.
+# 在 web profile 挂载本插件；客户端在插件页注入「技能」标签。
+- insert:
+    - id: dsh-skill-manager
+      name: '@sometin/dsh-skill-manager'
