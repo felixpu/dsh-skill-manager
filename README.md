@@ -41,6 +41,8 @@ node test/e2e-smoke.mjs # 只读端到端冒烟（需本机 3080 宿主与 playw
 
 宿主包用 esbuild 内联了 zod / yaml，运行时不依赖 profile 的 node_modules；`lib/`、`client/` 是构建产物，按仓库约定一并入库。
 
+`docs/`（设计、详情文档与截图）只保留在 GitHub 仓库，不随 npm 包发布；插件页详情回退显示本 README。
+
 ## 使用
 
 打开侧栏「插件」，顶部标签栏会出现「技能」：点选级别筛选、搜索、查看原文；用户级/项目级技能可启停、编辑、删除。
