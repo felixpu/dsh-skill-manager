@@ -1,6 +1,6 @@
 {
   "name": "@sometin/dsh-skill-manager",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "在 DSH 插件页新增「技能」标签：按系统 / 用户 / 项目（项目内按工作区分组）查看技能；支持阅读 / Markdown 双模式、启停、编辑与删除（系统级只读）。",
   "icon": "icon.svg",
   "type": "module",

@@ -1057,37 +1057,83 @@ function apply(ctx) {
     update: (name, level, root, content) => call('update', name, level, root, content),
     delete: (name, level, root) => call('delete', name, level, root),
   }
-  const registerTab = () => ctx.slots.inject('plugins.tab', () => ctx.slots.register({
-    name: 'plugins.tab',
-    id: PANEL_TAB_ID,
-    order: 0,
-    label: () => t('tab'),
-    locale: NS,
-  }, (props) => <SkillManagerTab {...props} t={t} api={api} />))
-  // 官方「连接器」「发现」都使用默认 order 0，且在新页面中先于本插件注册。
-  // 监听同步的 slots/changed 事件：连接器一登记就立即登记技能（同为 order 0，
-  // 稳定排序保证技能排在连接器之后、后登记的「发现」之前）。
-  // 若连接器不存在（精简 profile），定时兜底仍保证标签出现。
+  // 目标标签顺序：已安装 → 连接器 → 技能 → 发现。
+  // 官方「连接器」「发现」都使用默认 order 0；首次加载时，同步的 slots/changed
+  // 事件让我们在连接器登记后、发现登记前完成登记，靠稳定排序得到正确顺序。
+  // 但在插件重装 / 停用再启用（HMR）时，连接器与发现早已登记，我们只能追加到末尾。
+  // 因此额外做一次受保护的顺序修正：借 slots 运行时内部的 _core 调整已登记条目，
+  // 让「技能」始终紧跟在「连接器」之后、「发现」之前，并触发重新渲染。
+  // 若未来 DSH 内部结构变化，这里静默退回为只在首次加载时保证顺序（刷新后恢复）。
+  const ensureTabOrder = () => {
+    try {
+      const core = ctx.slots && ctx.slots._core
+      if (!core || !core.records || typeof core.markDirty !== 'function') return
+      const rec = core.records.get('plugins.tab')
+      if (!rec || !Array.isArray(rec.entries)) return
+      const entries = rec.entries
+      const orderIds = ['connectors', PANEL_TAB_ID, 'discover']
+      const found = orderIds.map((id) => entries.find((entry) => entry.options && entry.options.id === id)).filter(Boolean)
+      const connectors = found.find((entry) => entry.options.id === 'connectors')
+      const skills = found.find((entry) => entry.options.id === PANEL_TAB_ID)
+      if (!connectors || !skills) return
+      const desired = [connectors, skills, ...found.filter((entry) => entry.options.id === 'discover')]
+      const present = entries.filter((entry) => desired.includes(entry))
+      if (present.length === desired.length && present.every((entry, index) => entry === desired[index])) return
+      const firstIndex = Math.min(...desired.map((entry) => entries.indexOf(entry)).filter((index) => index >= 0))
+      const rest = entries.filter((entry) => !desired.includes(entry))
+      rest.splice(firstIndex, 0, ...desired)
+      rec.entries = rest
+      core.markDirty('plugins.tab', rec)
+    } catch {
+      // 私有运行时结构不可用时忽略：不影响标签功能，刷新一次即可恢复顺序。
+    }
+  }
+  let orderQueued = false
+  const scheduleOrderFix = () => {
+    if (orderQueued) return
+    orderQueued = true
+    queueMicrotask(() => {
+      orderQueued = false
+      ensureTabOrder()
+    })
+  }
+  const registerTab = () => {
+    const dispose = ctx.slots.inject('plugins.tab', () => ctx.slots.register({
+      name: 'plugins.tab',
+      id: PANEL_TAB_ID,
+      order: 0,
+      label: () => t('tab'),
+      locale: NS,
+    }, (props) => <SkillManagerTab {...props} t={t} api={api} />))
+    // 注册完成后立即校正一次（覆盖重装 / 停用再启用的 HMR 场景）。
+    scheduleOrderFix()
+    return dispose
+  }
   let registered = false
   const hasConnectors = () => ctx.slots.entries('plugins.tab').some((entry) => entry.options.id === 'connectors')
   const tryRegister = () => {
     if (registered || !hasConnectors()) return
     registered = true
     registerTab()
+    scheduleOrderFix()
   }
   const offChange = ctx.on('slots/changed', (key) => {
-    if (key === 'plugins.tab') tryRegister()
+    if (key !== 'plugins.tab') return
+    tryRegister()
+    scheduleOrderFix()
   })
   const timer = setTimeout(() => {
     if (registered) return
     registered = true
     registerTab()
+    scheduleOrderFix()
   }, 1500)
   ctx.effect(() => () => {
     offChange?.()
     clearTimeout(timer)
   }, 'dsh-skill-manager: tab ordering wait')
   tryRegister()
+  scheduleOrderFix()
 }
 
 export { NS, apply, inject }

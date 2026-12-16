@@ -2168,33 +2168,74 @@ function apply(ctx) {
     update: (name, level, root, content) => call("update", name, level, root, content),
     delete: (name, level, root) => call("delete", name, level, root)
   };
-  const registerTab = () => ctx.slots.inject("plugins.tab", () => ctx.slots.register({
-    name: "plugins.tab",
-    id: PANEL_TAB_ID,
-    order: 0,
-    label: () => t("tab"),
-    locale: NS
-  }, (props) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SkillManagerTab, { ...props, t, api })));
+  const ensureTabOrder = () => {
+    try {
+      const core = ctx.slots && ctx.slots._core;
+      if (!core || !core.records || typeof core.markDirty !== "function") return;
+      const rec = core.records.get("plugins.tab");
+      if (!rec || !Array.isArray(rec.entries)) return;
+      const entries = rec.entries;
+      const orderIds = ["connectors", PANEL_TAB_ID, "discover"];
+      const found = orderIds.map((id) => entries.find((entry) => entry.options && entry.options.id === id)).filter(Boolean);
+      const connectors = found.find((entry) => entry.options.id === "connectors");
+      const skills = found.find((entry) => entry.options.id === PANEL_TAB_ID);
+      if (!connectors || !skills) return;
+      const desired = [connectors, skills, ...found.filter((entry) => entry.options.id === "discover")];
+      const present = entries.filter((entry) => desired.includes(entry));
+      if (present.length === desired.length && present.every((entry, index) => entry === desired[index])) return;
+      const firstIndex = Math.min(...desired.map((entry) => entries.indexOf(entry)).filter((index) => index >= 0));
+      const rest = entries.filter((entry) => !desired.includes(entry));
+      rest.splice(firstIndex, 0, ...desired);
+      rec.entries = rest;
+      core.markDirty("plugins.tab", rec);
+    } catch {
+    }
+  };
+  let orderQueued = false;
+  const scheduleOrderFix = () => {
+    if (orderQueued) return;
+    orderQueued = true;
+    queueMicrotask(() => {
+      orderQueued = false;
+      ensureTabOrder();
+    });
+  };
+  const registerTab = () => {
+    const dispose = ctx.slots.inject("plugins.tab", () => ctx.slots.register({
+      name: "plugins.tab",
+      id: PANEL_TAB_ID,
+      order: 0,
+      label: () => t("tab"),
+      locale: NS
+    }, (props) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SkillManagerTab, { ...props, t, api })));
+    scheduleOrderFix();
+    return dispose;
+  };
   let registered = false;
   const hasConnectors = () => ctx.slots.entries("plugins.tab").some((entry) => entry.options.id === "connectors");
   const tryRegister = () => {
     if (registered || !hasConnectors()) return;
     registered = true;
     registerTab();
+    scheduleOrderFix();
   };
   const offChange = ctx.on("slots/changed", (key) => {
-    if (key === "plugins.tab") tryRegister();
+    if (key !== "plugins.tab") return;
+    tryRegister();
+    scheduleOrderFix();
   });
   const timer = setTimeout(() => {
     if (registered) return;
     registered = true;
     registerTab();
+    scheduleOrderFix();
   }, 1500);
   ctx.effect(() => () => {
     offChange?.();
     clearTimeout(timer);
   }, "dsh-skill-manager: tab ordering wait");
   tryRegister();
+  scheduleOrderFix();
 }
 
     return module.exports;
