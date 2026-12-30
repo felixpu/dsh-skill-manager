@@ -368,13 +368,29 @@ async function enumerateWorkspaces(ctx) {
   try {
     const registry = ctx.get('workspaceRegistry')
     if (registry !== undefined && typeof registry.list === 'function') {
+      let environments
+      try {
+        environments = registry.environments
+      } catch {
+        environments = undefined
+      }
       for (const workspace of registry.list()) {
+        // DSH 0.4+：Workspace 不再持有 path/status()，主目录改为从默认环境解析。
+        let path = typeof workspace.path === 'string' ? workspace.path : undefined
+        if (path === undefined && typeof workspace.defaultEnvironmentId === 'string' && environments !== undefined && typeof environments.mainDirectory === 'function') {
+          try {
+            path = environments.mainDirectory(workspace.defaultEnvironmentId)
+          } catch {
+            path = undefined
+          }
+        }
+        if (typeof path !== 'string' || path === '') continue
         try {
-          if ((await workspace.status()) !== 'ok') continue
+          if (typeof workspace.status === 'function' && (await workspace.status()) !== 'ok') continue
         } catch {
           // 状态探测不可用：保留记录
         }
-        await add(workspace.path, workspace.title, Array.isArray(workspace.sessionIds) ? workspace.sessionIds.length : 0)
+        await add(path, workspace.title, Array.isArray(workspace.sessionIds) ? workspace.sessionIds.length : 0)
       }
     }
   } catch {

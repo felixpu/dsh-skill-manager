@@ -42,7 +42,11 @@ try {
         return s ? { ...s, content: 'Content of ' + name } : undefined
       },
     },
-    get: (k) => (k === 'workspaceRegistry' ? { list: () => [{ path: ws, title: 'Demo WS', sessionIds: ['s1'], status: async () => 'ok' }] } : undefined),
+    // 模拟 DSH 0.4+ 的 WorkspaceRegistry：无 path / status()，主目录走 environments.mainDirectory。
+    get: (k) => (k === 'workspaceRegistry' ? {
+      environments: { mainDirectory: (id) => { if (id !== 'env-demo') throw new Error('missing env'); return ws } },
+      list: () => [{ defaultEnvironmentId: 'env-demo', title: 'Demo WS', sessionIds: ['s1'] }],
+    } : undefined),
   }
   const gw = Object.create(SkillManagerGateway.prototype)
   gw.ctx = ctx
@@ -107,6 +111,27 @@ try {
   assert.equal(existsSync(join(userRoot, 'off-one.md')), false)
   await gw.delete('proj-one', 'project', projRoot)
   assert.equal(existsSync(join(projRoot, 'proj-one')), false)
+
+  // 兼容旧 DSH（0.3.x）：Workspace 持有 path 与 status()
+  const legacyCtx = {
+    skills: ctx.skills,
+    get: (k) => (k === 'workspaceRegistry' ? { list: () => [{ path: ws, title: 'Legacy WS', sessionIds: ['s1'], status: async () => 'ok' }] } : undefined),
+  }
+  const legacyGw = Object.create(SkillManagerGateway.prototype)
+  legacyGw.ctx = legacyCtx
+  const legacyWs = await legacyGw.workspaces()
+  assert.deepEqual(legacyWs.workspaces.map((w) => [w.path, w.label]), [[ws, 'Legacy WS']])
+  // 非 ok 状态与无法解析的环境应被跳过
+  const brokenCtx = {
+    skills: ctx.skills,
+    get: (k) => (k === 'workspaceRegistry' ? {
+      environments: { mainDirectory: () => { throw new Error('gone') } },
+      list: () => [{ defaultEnvironmentId: 'env-x', title: 'Broken', sessionIds: [] }, { defaultEnvironmentId: 'env-y', title: 'Bad', sessionIds: [] }],
+    } : undefined),
+  }
+  const brokenGw = Object.create(SkillManagerGateway.prototype)
+  brokenGw.ctx = brokenCtx
+  assert.equal((await brokenGw.workspaces()).workspaces.length, 0)
 
   console.log('HOST UNIT TESTS OK')
 } finally {
