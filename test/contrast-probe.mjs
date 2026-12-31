@@ -1,3 +1,7 @@
+/**
+ * 对比度探针：用 headless Chrome 打开本机 DSH 插件页，打印亮 / 暗主题下
+ * 各文案与面板底色的对比度，并截图到 /tmp/dskm-design。
+ */
 import { chromium } from '/Users/felix/git/resume-convert-desk/node_modules/playwright-core/index.mjs'
 import { readFileSync } from 'node:fs'
 const log = readFileSync('/Users/felix/.dsh/logs/dsh-web-3080.log', 'utf8')

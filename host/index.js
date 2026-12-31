@@ -1,11 +1,8 @@
 /**
- * dsh-skill-manager —— 宿主半身。
+ * dsh-skill-manager 宿主半身。
  *
  * Typert 远程服务 `dshSkillManager`：按系统 / 用户 / 项目三级扫描技能，
  * 支持查看全文、启停、编辑与删除（系统级只读）。
- *
- * 依据：docs/DESIGN.md；宿主 API 对照运行中的 @deepseek-ai/dsh 0.3.0-rc.2
- * （dsh-skill / dsh-skill-filesystem / dsh-typert-protocol / dsh-skill-mcp-panel）。
  */
 import { z } from 'zod'
 import { parse as parseYaml } from 'yaml'
@@ -142,7 +139,7 @@ function validateSkillText(raw) {
   return { ok: true, name }
 }
 
-// ── Wire schemas ────────────────────────────────────────────────────────────
+// ── 传输 schema ─────────────────────────────────────────────────────────────
 const levelSchema = z.enum(['system', 'user', 'project'])
 const writableScopeSchema = z.enum(['user', 'project'])
 const workspaceRowSchema = z.object({ path: z.string(), label: z.string(), sessions: z.number().int().nonnegative() })
@@ -350,6 +347,12 @@ async function scanRoot(root, level, workspace) {
   return out
 }
 
+/**
+ * 枚举已知工作区并解析项目根：依次回退 workspaceRegistry / workspaces / sessions 三个来源，
+ * 按项目根去重，按名称与路径排序。
+ * @param {object} ctx 插件上下文
+ * @returns {Promise<Array<{path: string, label: string, sessions: number}>>}
+ */
 async function enumerateWorkspaces(ctx) {
   const map = new Map()
   const add = async (path, label, sessions) => {
@@ -375,7 +378,7 @@ async function enumerateWorkspaces(ctx) {
         environments = undefined
       }
       for (const workspace of registry.list()) {
-        // DSH 0.4+：Workspace 不再持有 path/status()，主目录改为从默认环境解析。
+        // Workspace 主目录：优先取 path，缺失时从默认环境 environments.mainDirectory 解析。
         let path = typeof workspace.path === 'string' ? workspace.path : undefined
         if (path === undefined && typeof workspace.defaultEnvironmentId === 'string' && environments !== undefined && typeof environments.mainDirectory === 'function') {
           try {
@@ -447,16 +450,22 @@ export class SkillManagerGateway {
     this.typertRemote = Object.freeze({ service: this, serviceKey: 'dshSkillManager', namespace: 'dshSkillManager' })
   }
 
+  /** 扫描所有受管根目录，合并原始技能条目。 */
   async allEntries() {
     const roots = await managedRoots(this.ctx)
     const perRoot = await Promise.all(roots.map((root) => scanRoot(root.path, root.level, root.workspace)))
     return perRoot.flat()
   }
 
+  /** 返回已知工作区列表 { workspaces }。 */
   async workspaces() {
     return { workspaces: await enumerateWorkspaces(this.ctx) }
   }
 
+  /**
+   * 列出全部技能：受管根目录扫描结果 + 宿主注册表技能，按系统 / 用户 / 项目排序。
+   * @returns {Promise<{skills: object[], workspaces: object[], registryComplete: boolean}>}
+   */
   async list() {
     const [entries, registry, workspaces] = await Promise.all([
       this.allEntries(),
@@ -528,6 +537,13 @@ export class SkillManagerGateway {
     return matches[0]
   }
 
+  /**
+   * 读取技能详情与正文；系统级从宿主注册表读取，其余从受管文件读取。
+   * @param {string} name 技能名
+   * @param {'system'|'user'|'project'} level 级别
+   * @param {string} [root] 指定根目录；缺省匹配任一受管根
+   * @returns {Promise<{skill: object|null}>}
+   */
   async detail(name, level, root) {
     if (level === 'system') {
       const skills = await this.ctx.skills.list().catch(() => [])
@@ -577,6 +593,14 @@ export class SkillManagerGateway {
     }
   }
 
+  /**
+   * 启停技能：给技能文件改名以添加或移除 `.disabled` 后缀。
+   * @param {string} name 技能名
+   * @param {'user'|'project'} level 级别
+   * @param {string} [root] 指定根目录
+   * @param {boolean} enabled 目标启用状态
+   * @returns {Promise<{name: string, enabled: boolean}>}
+   */
   async setEnabled(name, level, root, enabled) {
     const entry = await this.locate(name, level, root)
     if (entry.enabled === enabled) return { name, enabled }
@@ -586,6 +610,15 @@ export class SkillManagerGateway {
     return { name, enabled }
   }
 
+  /**
+   * 校验并原子写回技能正文：先写临时文件再 rename。
+   * 校验失败、修改技能名或文件类型不受支持时抛出错误。
+   * @param {string} name 技能名
+   * @param {'user'|'project'} level 级别
+   * @param {string} [root] 指定根目录
+   * @param {string} content 新的技能全文
+   * @returns {Promise<{name: string, bytes: number}>}
+   */
   async update(name, level, root, content) {
     const entry = await this.locate(name, level, root)
     const checked = validateSkillText(content)
@@ -609,6 +642,13 @@ export class SkillManagerGateway {
     return { name, bytes: Buffer.byteLength(normalized, 'utf8') }
   }
 
+  /**
+   * 删除技能：目录束删除整个目录，单文件删除该文件；目标必须位于受管根目录内。
+   * @param {string} name 技能名
+   * @param {'user'|'project'} level 级别
+   * @param {string} [root] 指定根目录
+   * @returns {Promise<{name: string}>}
+   */
   async delete(name, level, root) {
     const entry = await this.locate(name, level, root)
     if (entry.dirBundle) {
@@ -625,6 +665,7 @@ export class SkillManagerGateway {
   }
 }
 
+/** 注册 Typert 远程服务 `dshSkillManager` 及其调用清单。 */
 export function apply(ctx) {
   const gateway = new SkillManagerGateway(ctx)
   ctx.provide('dshSkillManager', gateway)

@@ -1,3 +1,7 @@
+/**
+ * dsh-skill-manager 客户端半身：在插件页注册「技能」标签（SkillManagerTab），
+ * 通过 Typert 远程服务 dshSkillManager 读写技能，并维护标签顺序。
+ */
 import * as React from 'react'
 import { marked } from 'marked'
 
@@ -373,6 +377,7 @@ function rowMatchesQuery(row, rawQuery) {
   return haystack.includes(q)
 }
 
+/** 去掉 YAML frontmatter，返回正文。 */
 function stripFrontmatter(raw) {
   const text = String(raw || '').replace(/\r\n?/g, '\n')
   if (!text.startsWith('---')) return text
@@ -384,6 +389,7 @@ function stripFrontmatter(raw) {
   return at === -1 ? '' : text.slice(at + 1)
 }
 
+/** 仅允许 http(s) / mailto 与 # 锚点链接，其余回退为 #。 */
 function safeHref(href) {
   const value = String(href || '').trim()
   if (/^(https?:|mailto:)/i.test(value)) return value
@@ -625,7 +631,7 @@ function SkillManagerTab(props) {
     const labels = new Map(state.workspaces.map((ws) => [ws.path, ws.label]))
     const out = []
     for (const level of levels) {
-      // 易用性：启用的技能排前，停用的沉到本分组 / 本工作区底部；同状态按名称排序。
+      // 启用的技能排前，停用的沉到本分组 / 本工作区底部；同状态按名称排序。
       const rows = visible
         .filter((row) => row.level === level)
         .sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name))
@@ -650,7 +656,7 @@ function SkillManagerTab(props) {
   }, [visible, filter, state.workspaces])
 
   // 选中的技能一旦不在当前可见列表（切换级别 / 工作区 / 搜索词后）就自动关闭详情，
-  // 避免右侧残留与当前筛选无关的旧明细；若正在编辑且有未保存改动，则改为提示确认。
+  // 避免右侧残留与当前筛选无关的明细；若正在编辑且有未保存改动，先提示确认。
   React.useEffect(() => {
     if (selected === null) return
     const stillVisible = visible.some((row) => row.level === selected.level && row.root === selected.root && row.name === selected.name)
@@ -1037,6 +1043,7 @@ function SkillManagerTab(props) {
 
 const inject = ['slots', 'locale', 'remote']
 
+/** 注册 locale、远程调用封装与「技能」标签，并在连接器登记后校正标签顺序。 */
 function apply(ctx) {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-skill-manager: locale')
   const t = ctx.locale.bind(NS)
@@ -1057,13 +1064,12 @@ function apply(ctx) {
     update: (name, level, root, content) => call('update', name, level, root, content),
     delete: (name, level, root) => call('delete', name, level, root),
   }
-  // 目标标签顺序：已安装 → 连接器 → 技能 → 发现。
+  // 标签顺序约束：已安装 → 连接器 → 技能 → 发现。
   // 官方「连接器」「发现」都使用默认 order 0；首次加载时，同步的 slots/changed
   // 事件让我们在连接器登记后、发现登记前完成登记，靠稳定排序得到正确顺序。
-  // 但在插件重装 / 停用再启用（HMR）时，连接器与发现早已登记，我们只能追加到末尾。
-  // 因此额外做一次受保护的顺序修正：借 slots 运行时内部的 _core 调整已登记条目，
-  // 让「技能」始终紧跟在「连接器」之后、「发现」之前，并触发重新渲染。
-  // 若未来 DSH 内部结构变化，这里静默退回为只在首次加载时保证顺序（刷新后恢复）。
+  // HMR 重装时连接器与发现已提前登记，只能追加到末尾，
+  // 因此再借 slots 运行时内部的 _core 调整已登记条目，让「技能」紧跟「连接器」、
+  // 位于「发现」之前，并触发重新渲染。私有结构不可用时静默退回为首次加载时的顺序（刷新后恢复）。
   const ensureTabOrder = () => {
     try {
       const core = ctx.slots && ctx.slots._core

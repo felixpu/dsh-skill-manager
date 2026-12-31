@@ -42,7 +42,7 @@ try {
         return s ? { ...s, content: 'Content of ' + name } : undefined
       },
     },
-    // 模拟 DSH 0.4+ 的 WorkspaceRegistry：无 path / status()，主目录走 environments.mainDirectory。
+    // 模拟 WorkspaceRegistry：主目录经 environments.mainDirectory 解析，无 path / status()。
     get: (k) => (k === 'workspaceRegistry' ? {
       environments: { mainDirectory: (id) => { if (id !== 'env-demo') throw new Error('missing env'); return ws } },
       list: () => [{ defaultEnvironmentId: 'env-demo', title: 'Demo WS', sessionIds: ['s1'] }],
@@ -112,7 +112,7 @@ try {
   await gw.delete('proj-one', 'project', projRoot)
   assert.equal(existsSync(join(projRoot, 'proj-one')), false)
 
-  // 兼容旧 DSH（0.3.x）：Workspace 持有 path 与 status()
+  // Workspace 直接持有 path 与 status() 的形态也应被正确解析
   const legacyCtx = {
     skills: ctx.skills,
     get: (k) => (k === 'workspaceRegistry' ? { list: () => [{ path: ws, title: 'Legacy WS', sessionIds: ['s1'], status: async () => 'ok' }] } : undefined),
@@ -121,7 +121,7 @@ try {
   legacyGw.ctx = legacyCtx
   const legacyWs = await legacyGw.workspaces()
   assert.deepEqual(legacyWs.workspaces.map((w) => [w.path, w.label]), [[ws, 'Legacy WS']])
-  // 非 ok 状态与无法解析的环境应被跳过
+  // 无法解析的环境应被跳过
   const brokenCtx = {
     skills: ctx.skills,
     get: (k) => (k === 'workspaceRegistry' ? {
